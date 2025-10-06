@@ -18,7 +18,17 @@ const io = new Server(server, {
 let waitingUser = null;
 let activePairs = {};
 let userNames = new Map();
-let connectedSockets = new Set(); // Track all connected sockets
+let connectedSockets = new Set();
+
+function tryToPairUsers() {
+  // If there's a waiting user and they're still connected, try to find them a partner
+  if (waitingUser && io.sockets.sockets.has(waitingUser)) {
+    console.log(`User ${userNames.get(waitingUser)} (${waitingUser}) is still waiting for partner`);
+  } else {
+    // Clean up invalid waiting user
+    waitingUser = null;
+  }
+}
 
 io.on("connection", (socket) => {
   console.log("User connected:", socket.id);
@@ -33,7 +43,12 @@ io.on("connection", (socket) => {
     console.log('User set name:', socket.id, userName);
     userNames.set(socket.id, userName);
     
-    if (waitingUser && waitingUser !== socket.id) {
+    // Clean up any invalid waiting user
+    if (waitingUser && !io.sockets.sockets.has(waitingUser)) {
+      waitingUser = null;
+    }
+    
+    if (waitingUser && waitingUser !== socket.id && io.sockets.sockets.has(waitingUser)) {
       const partnerId = waitingUser;
       activePairs[socket.id] = partnerId;
       activePairs[partnerId] = socket.id;
@@ -63,7 +78,7 @@ io.on("connection", (socket) => {
 
   socket.on("send_message", (data) => {
     const partnerId = activePairs[socket.id];
-    if (partnerId) {
+    if (partnerId && io.sockets.sockets.has(partnerId)) {
       const senderName = userNames.get(socket.id) || socket.id;
       io.to(partnerId).emit("receive_message", {
         message: data.message,
@@ -75,7 +90,7 @@ io.on("connection", (socket) => {
 
   socket.on("send_image", (data) => {
     const partnerId = activePairs[socket.id];
-    if (partnerId) {
+    if (partnerId && io.sockets.sockets.has(partnerId)) {
       const senderName = userNames.get(socket.id) || socket.id;
       io.to(partnerId).emit("receive_image", {
         image: data.image,
@@ -97,9 +112,14 @@ io.on("connection", (socket) => {
     
     const partnerId = activePairs[socket.id];
 
-    if (partnerId) {
+    if (partnerId && io.sockets.sockets.has(partnerId)) {
       io.to(partnerId).emit("partner_disconnected");
       delete activePairs[partnerId];
+      
+      // Put the partner back in waiting state
+      waitingUser = partnerId;
+      io.to(partnerId).emit("waiting");
+      console.log(`Partner ${userNames.get(partnerId)} (${partnerId}) put back in waiting state`);
     }
 
     delete activePairs[socket.id];
@@ -112,22 +132,26 @@ io.on("connection", (socket) => {
 
   socket.on("disconnect_partner", () => {
     const partnerId = activePairs[socket.id];
-    if (partnerId) {
+    if (partnerId && io.sockets.sockets.has(partnerId)) {
       io.to(partnerId).emit("partner_disconnected");
       delete activePairs[partnerId];
       delete activePairs[socket.id];
       
+      // Put both users back in waiting state
+      waitingUser = socket.id;
+      socket.emit("waiting");
+      
+      waitingUser = partnerId;
+      io.to(partnerId).emit("waiting");
+      
+      console.log(`Both users disconnected from each other and put in waiting state`);
+    } else {
+      // If no partner or partner already disconnected, just set current user as waiting
       waitingUser = socket.id;
       socket.emit("waiting");
     }
   });
 });
-
-
-// app.use(express.static(path.join(__dirname, "../ui/build")));
-// app.get("*", (req, res) => {
-//   res.sendFile(path.join(__dirname, "../ui/build", "index.html"));
-// });
 
 server.listen(4000, () => {
   console.log("Server running at http://localhost:4000");
